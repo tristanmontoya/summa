@@ -136,10 +136,9 @@ module summabmi
      real(rkind)                        :: elapsedPhysics    = 0._rkind      ! elapsed time for the physics (s)
      real(rkind)                        :: elapsedUpdateArea = 0._rkind      ! elapsed time for glacier and wetland area updates (s)
 
-     ! Keep returned BMI pointers valid between calls without sharing buffers
-     ! across instances.
-     real, pointer                      :: ptr_buffer(:) => null()           ! instance-owned real BMI pointer buffer
-     integer, pointer                   :: iptr_buffer   => null()           ! instance-owned integer BMI pointer buffer
+     ! Each instance owns the storage returned by get_value_ptr.
+     real, pointer                      :: realPointerBuffer(:) => null()    ! real value for each local HRU
+     integer, pointer                   :: integerPointerBuffer => null()    ! integer value for the model
   end type summa_model
 
   type, extends (bmi) :: summa_bmi
@@ -233,8 +232,7 @@ module summabmi
   character (len=BMI_MAX_VAR_NAME), target,dimension(input_item_count)  :: input_items
   character (len=BMI_MAX_VAR_NAME), target,dimension(output_item_count) :: output_items
 
-  ! Initialize the shared BMI variable names once so concurrent queries can return
-  ! the lists without writing to shared arrays.
+  ! Initialize the names once so concurrent queries only read the shared arrays.
   data input_items(1)   /'atmosphere_water__precipitation_mass_flux'/
   data input_items(2)   /'land_surface_air__temperature'/
   data input_items(3)   /'atmosphere_air_water~vapor__relative_saturation'/
@@ -265,8 +263,8 @@ module summabmi
   data output_items(16) /'land_surface_water__baseflow_volume_flux'/
   data output_items(17) /'land_surface_water__runoff_volume_flux_mh'/      ! runoff in m h-1 for ngen and t-route
 
-  integer(i4b)                 :: liveModels = 0          ! initialized BMI instances sharing snow tables
-  character(len=1024)          :: case_file_manager = ''  ! file-manager path for the process's BMI case
+  integer(i4b)                 :: liveModels = 0          ! initialized BMI instances sharing snow and ice tables
+  character(len=1024)          :: caseFileManager = ''    ! file manager path shared by all BMI instances
 
   ! ---------------------------------------------------------------------------------------
   contains
@@ -309,8 +307,8 @@ module summabmi
 
 #if defined(NGEN_FORCING_ACTIVE) && defined(NGEN_OUTPUT_ACTIVE)
        ! A different case could overwrite settings shared by initialized GRUs.
-       if(len_trim(case_file_manager)>0)then
-         if(trim(file_manager)/=trim(case_file_manager)) return
+       if(liveModels>0)then
+         if(trim(file_manager)/=trim(caseFileManager)) return
        endif
 #endif
 
@@ -383,11 +381,11 @@ module summabmi
 
      ! Keep the completed GRU mapping, including layer counts read from the restart.
      this%model%summa1_struc(n)%gru_struc = gru_struc
-     allocate(this%model%ptr_buffer(this%model%summa1_struc(n)%nHRU_local))
-     allocate(this%model%iptr_buffer)
+     allocate(this%model%realPointerBuffer(this%model%summa1_struc(n)%nHRU_local))
+     allocate(this%model%integerPointerBuffer)
      liveModels = liveModels + 1
 #if defined(NGEN_FORCING_ACTIVE) && defined(NGEN_OUTPUT_ACTIVE)
-     case_file_manager = trim(file_manager)
+     caseFileManager = trim(file_manager)
 #endif
 
      ! get global variables that are constants throughout the model simulation
@@ -407,6 +405,11 @@ module summabmi
      this%model%ixProgress = ixProgress
      this%model%ixRestart = ixRestart
      this%model%newOutputFile = newOutputFile
+#ifndef NGEN_OUTPUT_ACTIVE
+     this%model%nHRUrun = this%model%summa1_struc(n)%nHRU_local
+     this%model%nGRUrun = this%model%summa1_struc(n)%nGRU_local
+     this%model%maxDOM = this%model%summa1_struc(n)%nDOM
+#endif
 #ifndef NGEN_FORCING_ACTIVE
      this%model%forcFileInfo = forcFileInfo
      this%model%nHRUfile = nHRUfile
@@ -424,9 +427,6 @@ module summabmi
      this%model%elapsedRead = elapsedRead
      this%model%elapsedWrite = elapsedWrite
      this%model%elapsedPhysics = elapsedPhysics
-     this%model%nHRUrun = nHRUrun
-     this%model%nGRUrun = nGRUrun
-     this%model%maxDOM = maxDOM
      this%model%timeStep = 1
      bmi_status = BMI_SUCCESS
    end function summa_bmi_initialize
@@ -471,9 +471,11 @@ module summabmi
      maxGrid = this%model%maxGrid
      maxGridX = this%model%maxGridX
      maxGridY = this%model%maxGridY
+#ifndef NGEN_OUTPUT_ACTIVE
      nHRUrun = this%model%nHRUrun
      nGRUrun = this%model%nGRUrun
      maxDOM = this%model%maxDOM
+#endif
      urbanVegCategory = this%model%urbanVegCategory
      ixProgress = this%model%ixProgress
      ixRestart = this%model%ixRestart
@@ -499,7 +501,7 @@ module summabmi
 #endif
 
 #ifdef NGEN_FORCING_ACTIVE
-     ! Build the calling GRU's calendar without writing native forcing module state.
+     ! Compute the calendar locally so GRUs can advance at different model times.
      currentJulDay = dJulianStart + &
                      (data_step*real(this%model%timeStep-1,dp))/secprday
      call createForcingTimeData(currentJulDay, this%model%summa1_struc(n)%timeStruct%var, err, message)
@@ -513,8 +515,10 @@ module summabmi
 #else
      ! Read native forcing and capture its calendar for this physics call.
      call summa_readForcing(this%model%timeStep, this%model%summa1_struc(n), err, message)
-     fracJulDay = nativeFracJulDay
-     yearLength = nativeYearLength
+     if(err==0)then
+       fracJulDay = nativeFracJulDay
+       yearLength = nativeYearLength
+     endif
 #endif
      if(err/=0)then
        write(*,'(a)') trim(message)
@@ -562,9 +566,6 @@ module summabmi
      ! update global variables that change during the model simulation
      this%model%timeStep = this%model%timeStep + 1
      this%model%fileout = fileout
-     this%model%nHRUrun = nHRUrun
-     this%model%nGRUrun = nGRUrun
-     this%model%maxDOM = maxDOM
 #ifndef NGEN_FORCING_ACTIVE
      this%model%nHRUfile = nHRUfile
      this%model%iFile = iFile
@@ -605,7 +606,7 @@ module summabmi
    end function summa_update_until
 
    ! *****************************************************************************
-   ! * release a BMI instance
+   ! private function summa_finalize: release a BMI instance
    ! *****************************************************************************
    function summa_finalize(this) result (bmi_status)
      USE convertEnthalpyTemp_module, only: T2H_lookup_reset      ! release shared snow and ice lookup tables
@@ -613,9 +614,7 @@ module summabmi
      integer :: bmi_status
 
 #if !defined(NGEN_FORCING_ACTIVE) || !defined(NGEN_OUTPUT_ACTIVE)
-     ! Initialization can fail before the native I/O file IDs and timing fields are saved.
-     ! Only restore those fields and close output files after successful initialization,
-     ! indicated by timeStep > 0.
+     ! File IDs and timers are only available after successful initialization.
      if(this%model%timeStep>0)then
        ! get global variables that change during the model simulation
        ncid = this%model%ncid
@@ -627,19 +626,18 @@ module summabmi
        elapsedPhysics = this%model%elapsedPhysics
 
        ! halt=.false. so this returns. A BMI finalize must hand control back to the host
-       call stop_program(0, 'finished simulation successfully.', halt=.false.)
+       call stop_program(0, 'BMI instance finalized.', halt=.false.)
        ! to prevent exiting before HDF5 has closed
        call sleep(2)
      endif
 #endif
 
-     ! Release only this GRU's data while other instances may still be advancing.
+     ! Other GRUs may still be advancing when this instance finalizes.
      if(allocated(this%model%summa1_struc)) deallocate(this%model%summa1_struc)
-     if(associated(this%model%ptr_buffer)) deallocate(this%model%ptr_buffer)
-     if(associated(this%model%iptr_buffer)) deallocate(this%model%iptr_buffer)
+     if(associated(this%model%realPointerBuffer)) deallocate(this%model%realPointerBuffer)
+     if(associated(this%model%integerPointerBuffer)) deallocate(this%model%integerPointerBuffer)
 
-     ! Serialize the count and table reset so concurrent finalizations cannot
-     ! free lookup tables while another initialized instance still uses them.
+     ! Only the last instance to finalize can free the shared lookup tables.
      !$omp critical(summa_bmi_finalize)
      if(this%model%timeStep>0) liveModels = liveModels - 1
      if(liveModels==0) call T2H_lookup_reset()
@@ -1207,9 +1205,9 @@ module summabmi
 
      select case(name)
      case default
-       call get_basin_field(this, name, target_arr, this%model%iptr_buffer) ! See near bottom of file
+       call get_basin_field(this, name, target_arr, this%model%integerPointerBuffer)
        ! use the integer target, which is a scalar (the 'model*' fields are not per-HRU)
-       src = c_loc(this%model%iptr_buffer)
+       src = c_loc(this%model%integerPointerBuffer)
        call c_f_pointer(src, dest_ptr, [1])
        bmi_status = BMI_SUCCESS
      end select
@@ -1227,9 +1225,9 @@ module summabmi
      select case(name)
      case default
        n_elements = this%model%summa1_struc(n)%nHRU_local
-       call get_basin_field(this, name, this%model%ptr_buffer, itarget_arr) ! See near bottom of file
+       call get_basin_field(this, name, this%model%realPointerBuffer, itarget_arr)
        ! use the real target
-       src = c_loc(this%model%ptr_buffer(1))
+       src = c_loc(this%model%realPointerBuffer(1))
        call c_f_pointer(src, dest_ptr, [n_elements])
        bmi_status = BMI_SUCCESS
      end select
