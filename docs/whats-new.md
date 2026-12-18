@@ -194,6 +194,7 @@ covers the user-facing highlights.
 - BMI instances can query input and output variable names without rewriting the shared lists.
 - A BMI host can advance independent GRUs from the same SUMMA case concurrently, with one instance per GRU. See the [build options and restrictions](installation/SUMMA_installation.md) for concurrent updates.
 - A new case no longer inherits the previous case’s `statePath`. If neither the file manager nor the TOML configuration specifies a state directory, SUMMA reads relative initial conditions files from `settingsPath` and writes restart files to `outputPath`.
+- When initializing one local GRU, SUMMA reads delayed runoff for that GRU and prognostic variables for the range of HRUs it spans in the initial conditions file.
 
 ## Version 3.2.0
 ### Major changes
