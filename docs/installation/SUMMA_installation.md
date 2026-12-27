@@ -58,7 +58,7 @@ git submodule update --init external/mizuRoute external/toml-f
 
 ### Build options
 
-Options default to `OFF`, except `USE_NGEN_FORCING` and `USE_NGEN_OUTPUT`, which default to `ON` and only take effect when using `USE_NEXTGEN=ON`. Set each option with `-DOPTION=ON` or `-DOPTION=OFF`.
+Options default to `OFF`, except `USE_NGEN_FORCING` and `USE_NGEN_OUTPUT`, which default to `ON` and only take effect with `USE_NEXTGEN=ON`.
 
 | Option | Effect |
 | --- | --- |
@@ -66,25 +66,12 @@ Options default to `OFF`, except `USE_NGEN_FORCING` and `USE_NGEN_OUTPUT`, which
 | `USE_MPI` | Additionally build an MPI executable that distributes GRUs across ranks, and the calibration executable. |
 | `USE_MIZUROUTE` | Build with mizuRoute river-network routing. |
 | `USE_TOML` | Build the TOML configuration reader, needed for `-c`. Turned on automatically by `USE_MIZUROUTE` and `USE_MPI`. |
-| `USE_NEXTGEN` | Build the BMI library for the NextGen framework instead of the executables. |
-| `USE_NGEN_FORCING` | With `USE_NEXTGEN=ON`, use framework-supplied forcing. Set to `OFF` to use SUMMA's native NetCDF forcing reader. |
-| `USE_NGEN_OUTPUT` | With `USE_NEXTGEN=ON`, use framework-managed output and skip SUMMA's native output writer. Set to `OFF` to retain native output. |
-| `USE_OPENMP` | Enable Fortran OpenMP, including the existing thread-local solver buffers. Required for concurrent BMI updates. |
+| `USE_NEXTGEN` | Build the BMI library for the NextGen framework instead of the standalone executables. |
+| `USE_NGEN_FORCING` | Use framework-supplied forcing. `OFF` selects SUMMA's native NetCDF forcing reader. |
+| `USE_NGEN_OUTPUT` | Use framework-managed output. `OFF` retains SUMMA's native output. |
+| `USE_OPENMP` | Enable Fortran OpenMP. Required for concurrent BMI updates. |
 | `USE_OPENWQ` | Build with the OpenWQ water-quality coupler. |
 | `SPECIFY_LAPACK_LINKS` | Take LAPACK flags from the `LIBRARY_LINKS` environment variable rather than detecting them. |
-
-With `USE_NEXTGEN=ON`, `USE_NGEN_FORCING=ON`, and `USE_NGEN_OUTPUT=ON`, SUMMA reuses the file manager settings and global metadata across BMI instances of the same case. It keeps the attributes, initial conditions, and trial parameter files open for reading until the last instance finalizes. Keep these inputs unchanged while any instance is active. Each instance still reads its own namelist and initializes its own GRU state.
-
-Concurrent updates of GRU instances through BMI with `USE_NEXTGEN=ON` are supported under the following conditions:
-
-- The build must be configured with `USE_OPENMP=ON`, `USE_NGEN_FORCING=ON`, and `USE_NGEN_OUTPUT=ON`. Native forcing or output supports only one active BMI instance per process.
-- Only one case may be active per process. After the last instance finalizes, the host can initialize a different case.
-- All active instances must use the same `file_manager` path string because they share model decisions and parameter tables.
-- Each instance must be initialized serially, with no concurrent BMI calls during initialization.
-- Each call on an instance must complete before starting its next call.
-- SUMMA's internal mizuRoute coupling is not supported in concurrent BMI updates as mizuRoute shares its network and routing state across instances.
-
-GRU instances can advance independently and be finalized while others continue running. The shared snow and ice lookup tables are freed when the last instance finalizes. When an initialization or update routine returns an error to the BMI driver, the driver returns `BMI_FAILURE` and the host can finalize the affected instance. SUMMA does not undo changes made during a failed update, so retrying that update on the same instance is not supported.
 
 The executable name records the options, so differently configured builds share `bin/` without
 overwriting one another: `summa.exe`, `summa_sundials.exe`, `summa_sundials_mizuroute.exe`, and so
@@ -137,6 +124,17 @@ Running options:
 ```
 
 Continue reading [SUMMA configuration](../configuration/SUMMA_configuration.md) to learn more about how to configure SUMMA for your application. We strongly recommend that you get the [test applications](SUMMA_test_cases.md) to help you get started.
+
+### Concurrent BMI updates
+
+Concurrent GRU updates through BMI require `USE_NEXTGEN=ON`, `USE_OPENMP=ON`, `USE_NGEN_FORCING=ON`, and `USE_NGEN_OUTPUT=ON`.
+
+- All active instances in a process must belong to the same case and use the same `file_manager` path string.
+- Each instance must be initialized serially, with no concurrent BMI calls during initialization.
+- Instances may advance independently. Calls on the same instance must not overlap.
+- Concurrent updates do not support SUMMA's internal mizuRoute coupling.
+
+Native forcing or output supports only one active BMI instance per process.
 
 ## Extra
 
